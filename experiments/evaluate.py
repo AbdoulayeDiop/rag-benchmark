@@ -8,7 +8,8 @@ The configuration file names the runs to score, and optionally a RAGAS judge:
       "results": "squad/**",
       "max_items": 300,
       "ragas": {"judge_model": "gpt-oss-120b", "k": 5, "max_items": 200,
-                "requests_per_minute": 10, "workers": 8}
+                "metrics": ["context_relevance"], "requests_per_minute": 10,
+                "workers": 8}
     }
 
 `results` is a path under `results/` written by `retrieve.py` or `rerank.py`,
@@ -23,11 +24,13 @@ records `max_items`. Everything goes into the run's own directory:
 
 The span metrics (`rag.evaluation`) call no model and are recomputed from the
 rankings at every run. Unanswerable questions are not scored (`common.load_items`
-leaves them out), including those a run ranked before they were. The rest are
-scored in two groups kept apart: `evidence`, those with evidence spans in the
-index's rendering, and `no_evidence`, those without spans but tied to a
-document -- all of LiteraryQA and TriviaQA, whose loaders record no spans --
-which get only `doc_hit`.
+leaves them out), including those a run ranked before they were. In a
+dataset with evidence spans, a question without spans in the index's rendering
+is left out too, after the sample is drawn (`skipped["no_evidence"]` counts
+them), so that every metric of a run is a mean over the same questions: on
+Qasper, the few its annotators answered without marking a passage. A dataset
+with no spans at all -- LiteraryQA and TriviaQA, whose loaders record none --
+keeps every question and gets only `doc_hit`.
 
 A dataset's evidence is not all alike, which the per-dataset tables should
 note. SQuAD's one span is the paragraph the question was written against, not
@@ -44,9 +47,11 @@ The summary also gives the mean `cost` of a question, from its line in
 were recorded has none, and `questions` says how many do.
 
 With `ragas`, the first `k` chunks (5) of each ranking are judged by
-`judge_model` (`rag.judge`), on a sample: the first `ragas.max_items` (200) of
-the questions scored that have a reference answer, since RAGAS
-needs one. `workers` questions (8) are judged at once, their calls kept to the
+`judge_model` (`rag.judge`) on `metrics`: `context_relevance` by default, two
+calls a question; `context_precision` and `context_recall`, k + 1 calls, when
+named. The sample is the first `ragas.max_items` (200) of the questions scored
+that have a reference answer, which precision and recall need, so that every
+metric is judged on the same questions. `workers` questions (8) are judged at once, their calls kept to the
 judge's `requests_per_minute` at the endpoint (10 for gpt-oss-120b); left out,
 they are not spaced. A chunk is shown to the judge as `build_text_for_llm`
 gives it: each augmentation headed by its metadata key, then `original_text`
@@ -54,9 +59,12 @@ gives it: each augmentation headed by its metadata key, then `original_text`
 what was generated about it. Verdicts are appended a batch of questions at a
 time, so a stopped run continues after the questions already judged; a
 question whose judging failed is kept with its error and left out of the
-means, and judged again the next time the run is evaluated. The judge and `k` name the file, and the summary holds one entry per
-pair under `ragas`. At about a minute a question under the judge's limit, it
-is meant for a few runs, not a grid.
+means, and judged again the next time the run is evaluated. The judge and `k`
+name the file, and the summary holds one entry per pair under `ragas`. Metrics
+judged in separate passes share the file: a question is judged only on the
+metrics it has no verdict for yet, and the entry gives every metric the file
+holds. At about a minute a question for precision and recall under the judge's
+limit, those two are meant for a few runs, not a grid.
 """
 
 import asyncio
@@ -73,7 +81,7 @@ from experiments.common import (INDEXES, RERANK_DEPTH, RESULTS, RETRIEVAL_DEPTH,
                                 run_each, sample_order, write_json)
 
 CONFIG_KEYS = ("results", "max_items", "ragas")
-RAGAS_KEYS = ("judge_model", "k", "max_items", "requests_per_minute", "workers")
+RAGAS_KEYS = ("judge_model", "k", "max_items", "metrics", "requests_per_minute", "workers")
 
 
 def summarize_cost(records):
@@ -99,12 +107,19 @@ def _setup(directory):
 def _scored(directory, items, max_items=None):
     """The run's rankings of `items`, in sample order, the first `max_items` of them.
 
-    A run ranked before unanswerable questions were left out still holds them;
-    they are not in `items`.
+    Returns them and the number of questions without spans left out. A run
+    ranked before unanswerable questions were left out still holds them; they
+    are not in `items`. Questions without spans are dropped from the sample
+    only when the dataset has spans, and after it is drawn, so that the sample
+    stays the questions the runs were ranked on.
     """
     records = sorted((record for record in read_jsonl(directory / "ranking.jsonl")
                       if record["id"] in items), key=lambda record: sample_order(record["id"]))
-    return records[:max_items]
+    records = records[:max_items]
+    if not any(item["spans"] for item in items.values()):
+        return records, 0
+    kept = [record for record in records if items[record["id"]]["spans"]]
+    return kept, len(records) - len(kept)
 
 
 def score_spans(directory, max_items=None):
@@ -121,16 +136,15 @@ def score_spans(directory, max_items=None):
     items, skipped = load_items(chunks_config["dataset"], chunks_config["rendering"],
                                 set(chunks_by_document))
     items = {item["id"]: item for item in items}
-    records = _scored(directory, items, max_items)
+    records, skipped["no_evidence"] = _scored(directory, items, max_items)
     if not records:
         raise FileNotFoundError(f"{directory} holds no rankings yet")
 
-    groups = {"evidence": [], "no_evidence": []}
+    scores = []
     for record in records:
         item = items[record["id"]]
         relevant = relevant_chunks([tuple(span) for span in item["spans"]], chunks_by_document)
-        groups["evidence" if item["spans"] else "no_evidence"].append(
-            score(record["ranking"], item["spans"], item["documents"], relevant))
+        scores.append(score(record["ranking"], item["spans"], item["documents"], relevant))
     lengths = [chunk.end - chunk.start for chunks in chunks_by_document.values()
                for chunk in chunks]
     reranking = ({key: config[key] for key in ("method", "model", "top_k", "max_tokens")}
@@ -149,22 +163,28 @@ def score_spans(directory, max_items=None):
         "mean_chunk_chars": sum(lengths) / len(lengths) if lengths else 0,
         "skipped": skipped,
         "max_items": max_items,
-        "items": {group: len(scores) for group, scores in groups.items()},
-        "metrics": {group: mean_scores(scores) for group, scores in groups.items() if scores},
+        "items": len(scores),
+        "metrics": mean_scores(scores),
         "cost": summarize_cost(records),
     }
 
 
-def judge_run(directory, judge_model, k=5, max_items=200,
+def judge_run(directory, judge_model, k=5, max_items=200, metrics=None,
               requests_per_minute=None, workers=8, scored=None):
     """Judge one run's rankings with RAGAS, continuing what is on disk; return the summary entry.
 
     The sample is the first `max_items` questions with a reference answer
     among the first `scored` of the sample order (all of them when None), the
-    questions the span metrics were computed on.
+    questions the span metrics were computed on. `metrics` names the RAGAS
+    metrics to judge, `rag.judge.DEFAULT_METRICS` when None.
     """
     # Imported here: ragas is slow to load, and most evaluations do not use it.
-    from rag.judge import judge, judge_metrics, summarize
+    from rag.judge import DEFAULT_METRICS, METRICS, judge, judge_metrics, merge, summarize
+
+    metrics = tuple(metrics or DEFAULT_METRICS)
+    unknown = set(metrics) - set(METRICS)
+    if unknown:
+        raise ValueError(f"unknown RAGAS metrics {sorted(unknown)}; known: {', '.join(METRICS)}")
 
     _, retrieval = _setup(directory)
     chunks_directory = index_chunks(INDEXES / retrieval["index"])
@@ -173,7 +193,7 @@ def judge_run(directory, judge_model, k=5, max_items=200,
     items, _ = load_items(chunks_config["dataset"], chunks_config["rendering"],
                           {doc_id for doc_id, _ in chunks})
     items = {item["id"]: item for item in items}
-    records = [record for record in _scored(directory, items, scored)
+    records = [record for record in _scored(directory, items, scored)[0]
                if items[record["id"]]["answer"]][:max_items]
     path = directory / "evaluation" / f"{name(f'ragas-{judge_model}', {'k': k})}.jsonl"
     path.parent.mkdir(exist_ok=True)
@@ -187,37 +207,44 @@ def judge_run(directory, judge_model, k=5, max_items=200,
         partial.unlink(missing_ok=True)
         append_jsonl(partial, kept)
         partial.replace(path)
-    done = {record["id"] for record in kept}
-    todo = [record for record in records if record["id"] not in done]
-    print(f"{len(records)} questions to judge ({len(done)} done) by {judge_model}, top {k}")
+    judged = merge(kept)
+
+    def missing(record):
+        return [name for name in metrics if name not in judged.get(record["id"], {})]
+
+    todo = [record for record in records if missing(record)]
+    print(f"{len(records)} questions to judge on {', '.join(metrics)} "
+          f"({len(records) - len(todo)} done) by {judge_model}, top {k}")
 
     def context(entry):
         chunk = chunks[(entry[0], entry[3])]
         return build_text_for_llm(chunk.original_text, chunk.metadata)
 
     async def run():
-        precision, recall = judge_metrics(judge_model, requests_per_minute)
+        instances = judge_metrics(judge_model, requests_per_minute, metrics)
         semaphore = asyncio.Semaphore(workers)
 
         async def one(record):
             async with semaphore:
                 contexts = [context(entry) for entry in record["ranking"][:k]]
+                wanted = {name: instances[name] for name in missing(record)}
                 return {"id": record["id"],
                         **await judge(record["question"], items[record["id"]]["answer"],
-                                      contexts, precision, recall)}
+                                      contexts, wanted)}
 
         # A batch is written when its last question is judged, so a stopped
         # run loses at most one batch.
-        batch_size = workers * 4
+        batch_size = workers * 2
         for start in tqdm(range(0, len(todo), batch_size), desc="judging", unit="batch"):
             append_jsonl(path, await asyncio.gather(*map(one, todo[start:start + batch_size])))
 
     if todo:
         asyncio.run(run())
-    selected = {record["id"] for record in records}
-    judged = [record for record in read_jsonl(path) if record["id"] in selected]
+    judged = merge(read_jsonl(path))
+    failed = sum(bool(missing(record)) for record in records)
     entry = {"judge_model": judge_model, "k": k, "context": "build_text_for_llm",
-             **summarize(judged, k)}
+             **summarize([judged[record["id"]] for record in records if record["id"] in judged],
+                         k, len(records), failed)}
     if entry["failed"]:
         print(f"{entry['failed']} questions could not be judged; their errors are in {path}")
     return entry
@@ -236,10 +263,11 @@ def evaluate(directory, ragas=None, max_items=None):
         k = ragas.get("k", 5)
         summary["ragas"][f"{ragas['judge_model']}-k={k}"] = judge_run(
             directory, ragas["judge_model"], k, ragas.get("max_items", 200),
-            ragas.get("requests_per_minute"), ragas.get("workers", 8), max_items
+            ragas.get("metrics"), ragas.get("requests_per_minute"), ragas.get("workers", 8),
+            max_items
         )
         write_json(path, summary)
-    print(f"{summary['run']}: {summary['metrics'].get('evidence', summary['metrics'].get('no_evidence'))}")
+    print(f"{summary['run']}: {summary['metrics']}")
     return summary
 
 

@@ -125,14 +125,14 @@ before finishing.
 | GutenQA | Literature, novels | 100 | 459,613 | 3,000 | 3,000 spans | txt |
 | LiteraryQA | Literature, novels | 47 | 350,172 | 1,417 | none | txt, md, html |
 | NovelQA | Literature, novels | — | — | — | — | **skipped**, see below |
-| Qasper | Research papers | 276 | 22,905 | 910 | 1,882 spans | txt, md |
+| Qasper | Research papers | 276 | 22,905 | 898 | 1,859 spans | txt, md |
 | TriviaQA | Open-domain, Wikipedia (trivia) | 1,000 | 21,597 | 947 | document-level | txt |
 | PoQuAD | Open-domain, Wikipedia (**Polish**) | ≤ 947 | to rebuild | ≤ 4,667 | to rebuild | txt |
 | ConditionalQA | Government policy, UK gov.uk | 59 | 6,114 | 271 | 1,165 spans | txt, md, html |
 | TechQA | Technical support, IBM technotes | 141 | 2,639 | 151 | 151 spans | txt |
 | MS MARCO | Web pages, Bing search results | — | — | — | — | **skipped**, see below |
 | SQuAD 1.1 | Open-domain, Wikipedia | 48 | 43,748 | 8,371 | 8,371 paragraphs | txt |
-| Natural Questions | Open-domain, Wikipedia (search queries) | 300 | 26,935 | 314 | 989 spans | txt, md, html |
+| Natural Questions | Open-domain, Wikipedia (search queries) | 300 | 26,935 | 314 | 441 long answers | txt, md, html |
 
 Four of the nine built datasets are Wikipedia, so they differ mainly in question
 style — trivia, translated search queries, crowdworker questions and Polish —
@@ -162,7 +162,11 @@ Choices that are not recoverable from the loader output alone:
   `datasets/literaryqa/vendor/` at a pinned commit, with one local fix: upstream
   builds a mirror path from the first four digits of the book id, which is right
   only for five-digit ids, so every book under 10000 404s on the mirrors and is
-  fetched only while gutenberg.org itself is up. Answers are abstractive and
+  fetched only while gutenberg.org itself is up. Upstream's cleaner also drops
+  the blank lines between paragraphs, leaving one paragraph per line; every
+  chunker here finds paragraphs by blank lines, so a book read as one paragraph
+  (LumberChunker returned each book as one chunk). The loader joins the lines
+  with a blank line, as the Markdown rendering does. Answers are abstractive and
   written from plot summaries, so **`evidences` is empty for every item** — usable
   for answer quality, not for retrieval precision. **Each question names its
   book**, as `In "<title>", <question>`, with the title less a disambiguation
@@ -190,7 +194,12 @@ Choices that are not recoverable from the loader output alone:
   position in the text. The 459 evidence annotations pointing at a caption are
   dropped, and the 42 questions that had no other evidence with them. These
   figures are from the test split; the loader now builds dev, the smallest.
-  **Each question names its paper**, as `In "<title>", <question>`, with the
+  An answer beginning "Answer with content missing:" counts as no answer and
+  its evidence is dropped: the annotator found it in a part of the paper the
+  text lost (a section emptied of its paragraphs, a table, a formula) and could
+  only point at what remained, often a bare heading. On dev, 12 questions had no
+  other answer and are left out; 3 more keep only their other annotators'
+  evidence. **Each question names its paper**, as `In "<title>", <question>`, with the
   original wording in `metadata.original_question`, as GutenQA's and
   LiteraryQA's name their book. The annotators wrote their questions for one
   paper they had the title and abstract of, so most never name it ("What
@@ -263,7 +272,9 @@ Choices that are not recoverable from the loader output alone:
   token-to-character map, making every span exact by construction with no text
   matching anywhere. It carries evidence at two granularities — the *long answer*
   (the paragraph, table or list that answers) and the *short answer* inside it —
-  from five annotators per question. The raw Wikipedia HTML is shipped but is five
+  from five annotators per question. Only the long answers are evidence; the
+  548 short answers ("100", "Deposition") are kept in `metadata.answer_spans`,
+  since a word or a number alone does not say what it answers. The raw Wikipedia HTML is shipped but is five
   to seven times the body text (median 168k vs 22k characters), nearly all of it
   navigation, scripts and footers; dumping it would leave the HTML rendering
   holding different content from the other two and destroy the comparison they
@@ -509,6 +520,16 @@ whole chunks run.
   methods they, not the seconds, are the cost to compare: the seconds are
   mostly the endpoint's 128,000 tokens a minute. Documents finished before
   costs were recorded have none.
+- **The semantic chunkers' embeddings are cached.** `semantic`, `tiled` and
+  `clustered` embed every sentence, and a sweep over their parameters would
+  embed the same sentences once per value. Their vectors are kept in
+  `experiments/cache/embeddings/`, one SQLite file per model keyed by the
+  text, so each sentence window is sent once. Each vector is stored with the
+  tokens and seconds it cost (a request's totals, shared among its texts by
+  length), and a run that reads it from the cache adds them to its
+  `embedding_tokens` and `seconds`, so each run shows its method's cost rather
+  than what it happened to pay; `embedding_cached_texts` counts the texts the
+  cache answered.
 - **The embedding model is its own axis.** Another `chunk_embedding` entry
   adds an index beside the first and leaves the chunks, and the LLM calls
   behind them, alone.
@@ -595,13 +616,15 @@ It calls no model beyond retrieval itself and gives the same result every time:
 
 `evidence_recall` is counted in characters, overlapping evidence spans and
 overlapping chunks once. All the metrics favour large chunks, so read them
-against the chunk length `experiments.compare` prints beside them. Each
-metric is computed at k = 1, 3, 5, 10, over two groups of questions kept
-apart:
-- `evidence`: questions with spans in the run's rendering. All metrics apply.
-- `no_evidence`: questions tied to a document but with no span: all of
-  LiteraryQA and TriviaQA, whose evidence is at most a whole document. Only
-  `doc_hit` applies.
+against the chunk length (`experiments/results_analysis.ipynb` plots them
+against it). Each
+metric is computed at k = 1, 3, 5, 10, over the same questions:
+- In a dataset with evidence spans, the questions with spans in the run's
+  rendering. One without (on Qasper, a few its annotators answered without
+  marking a passage) is left out after the sample is drawn, and counted in
+  `skipped.no_evidence`. All metrics apply.
+- In a dataset without spans, every question: all of LiteraryQA and TriviaQA,
+  whose evidence is at most a whole document. Only `doc_hit` applies.
 
 Unanswerable questions are not in the datasets: the loaders keep only
 answerable ones, and `load_items` leaves out any marked unanswerable that an
@@ -612,6 +635,7 @@ questions.
 Evidence differs by dataset:
 - **SQuAD:** one span, the question's paragraph; the answer spans inside it are in `metadata.answer_spans`.
 - **PoQuAD:** likewise, one span, the question's passage.
+- **Natural Questions:** the annotators' long answers (paragraph, list or table); the short answers are in `metadata.answer_spans`. A long answer can be a whole table (24 are over 1,024 tokens), which only an uncapped section holds in one chunk.
 - **Qasper:** spans merge every annotator's evidence, so `evidence_recall` undercounts.
 - **ConditionalQA:** spans are all needed together.
 - **TriviaQA:** the evidence is a whole document, recorded as no span, so only `doc_hit` is computed. A whole-document span would make `evidence_recall` the share of the article the chunks cover.
@@ -619,8 +643,6 @@ Evidence differs by dataset:
 
 ```powershell
 .venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_spans.json
-.venv\Scripts\python.exe -m experiments.compare             # per dataset, each method's best parameters
-.venv\Scripts\python.exe -m experiments.compare --all       # every parameter combination
 ```
 
 `experiments.evaluate` takes `results`, a path under `experiments/results/`
@@ -629,32 +651,33 @@ into each run's own directory `evaluation/summary.json`: the metrics, and
 under `cost` the mean cost of a question and the median seconds, from
 `ranking.jsonl`. The span metrics are recomputed from the rankings each time.
 
-`experiments.compare --cost` and `experiments.compare_chunking --cost` add the
-cost columns: `index s/doc` (chunking, augmentation, and embedding the
-document's chunks), `LLM tok/doc`, `embed tok/doc` and `query s` (retrieval,
-plus reranking for a reranked run).
+What a run cost to build is in its chunks' and its index's `cost.json` (see
+`experiments.ingest`); `experiments/results_analysis.ipynb` sets each method's
+total build cost (seconds, LLM and embedding tokens) against the corpus size,
+beside the seconds of a question's retrieval, plus reranking for a reranked run.
 
 `max_items` takes a sample in a fixed order (by a hash of the question id),
 so a larger sample contains a smaller one.
 
-#### RAGAS context precision and recall
+#### RAGAS context relevance, precision and recall
 
-With a `ragas` object in its file, `experiments.evaluate` also judges each run with two of the
+With a `ragas` object in its file, `experiments.evaluate` also judges each run with three of the
 [RAGAS library](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/)'s
 metrics, which read the retrieved text rather than its offsets, so they check
 the span metrics where evidence is loose or another chunk says the same thing:
 
 | Metric | Meaning |
 |---|---|
+| [`context_relevance@k`](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/nvidia_metrics/#context-relevance) | the first k chunks, joined, rated 0, 1 or 2 for whether they hold what the question asks, by two different prompts (two calls); the mean rating over 2. The default; it needs no reference answer |
 | [`context_precision@k`](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/context_precision/) | each of the first k chunks judged useful or not for reaching the reference answer (one call per chunk); the average precision of the verdicts |
 | [`context_recall@k`](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/context_recall/) | the reference answer split into statements, each judged attributable to the first k chunks or not (one call); the share attributed |
 
 ```powershell
-.venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_ragas.json
-.venv\Scripts\python.exe -m experiments.compare_chunking --judge openweight-large   # adds both as columns
+.venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_ragas_relevance.json   # relevance
+.venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_ragas.json             # precision and recall
 ```
 
-- **Library, not rewritten:** `ContextPrecision` (with reference) and
+- **Library, not rewritten:** `ContextRelevance`, `ContextPrecision` (with reference) and
   `ContextRecall` from `ragas.metrics.collections`, so the figures are RAGAS's
   own. The precision without reference judges against a generated answer,
   which there is none of yet. RAGAS needs a reference answer, not evidence,
@@ -665,7 +688,13 @@ the span metrics where evidence is loose or another chunk says the same thing:
   augmentations bare, which an encoder can take but a judge could mistake for
   the document's words; and a chunk summary is shown above the text rather
   than in its place.
-- **Cost:** k + 1 calls a question. The endpoint allows gpt-oss-120b 10
+- **Relevance by default:** two calls a question against precision and
+  recall's k + 1, and no reference answer needed, which suits LiteraryQA's
+  free-form references and TriviaQA's alias lists. It asks whether the chunks
+  bear on the question, not whether they reach the answer, so it is the most
+  lenient of the three. Each call holds all k chunks, so its prompt is about
+  k times one chunk.
+- **Cost of precision and recall:** k + 1 calls a question. The endpoint allows gpt-oss-120b 10
   requests a minute, and `requests_per_minute` spaces the calls to that; a
   refused call waits a minute and is sent again. Measured at k = 5: 4 SQuAD
   questions in 3 min 26 s, about 50 s a question, so the default sample of
@@ -684,8 +713,12 @@ the span metrics where evidence is loose or another chunk says the same thing:
   `evaluation/ragas-<judge>-k=<k>.jsonl` the verdict on each question, which a
   stopped run continues from. A question the judge's answer cannot be parsed
   for is recorded with its error and counted in `failed`, not averaged.
+  Metrics judged in separate passes share that file: a question is judged
+  only on the metrics it has no verdict for, and the entry gives every metric
+  the file holds.
 - **Configuration:** `ragas` takes `judge_model`, and optionally `k` (5),
-  `max_items` (200), `requests_per_minute`, `workers` (8) and
+  `max_items` (200), `metrics` (`["context_relevance"]`; any of it,
+  `context_precision` and `context_recall`), `requests_per_minute`, `workers` (8) and
   `max_output_tokens` (2,048).
 - **Dependency pin:** ragas 0.4.3 imports
   `langchain_community.chat_models.vertexai`, which langchain-community 0.4
@@ -717,9 +750,9 @@ Only the chunking method is fixed, not its parameters. The best size and
 overlap differ by dataset, and they may differ by alternative too: an
 augmentation that adds a document's title or context may suit smaller chunks
 than bare text does. So every comparison sweeps the six `fixed_token`
-combinations under each alternative, and `experiments.compare` reports each
-alternative at its best combination (on `evidence_recall@5` by default;
-`--all` shows them all). Alternatives are then compared each at its best,
+combinations under each alternative, and `experiments/results_analysis.ipynb`
+reports each alternative at its best combination (on `evidence_recall@5`).
+Alternatives are then compared each at its best,
 not at one size chosen for the baseline. The baseline alone, on dense
 retrieval, scores at best:
 
@@ -787,18 +820,14 @@ under `experiments/configs/` (the chunking comparison's are there):
 .venv\Scripts\python.exe -m experiments.ingest experiments/configs/ingest_chunking.json
 .venv\Scripts\python.exe -m experiments.retrieve experiments/configs/retrieve_dense.json
 .venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_spans.json
-.venv\Scripts\python.exe -m experiments.compare squad                    # every result for a dataset
-.venv\Scripts\python.exe -m experiments.compare_chunking                 # the chunking methods, baseline pipeline only
 ```
 
-`experiments.compare_chunking` reads only the results scored with the baseline pipeline
-(no augmentation, bge-m3, dense retrieval of 50, no reranking), so the
-chunking method is the only difference between two rows. Per dataset it
-lists each method at its best parameters on `--metric` (`evidence_recall@5`
-by default), best first, with the chunk count and mean chunk length beside
-the metrics; `--all` lists every combination. An overview then sets the
-methods against the datasets, with each method's mean difference to
-`fixed_token` over the datasets it ran on. `fixed_token` runs on every
+The results are read in `experiments/results_analysis.ipynb`. Its chunking
+comparison takes only the results scored with the baseline pipeline (no
+augmentation, bge-m3, dense retrieval of 50, no reranking), so the chunking
+method is the only difference between two runs. It sets each method, at its
+best parameters per dataset, against the datasets, with each method's mean
+difference to `fixed_token` over the datasets it ran on. `fixed_token` runs on every
 dataset, so that difference compares methods run on different datasets
 (the semantic methods on five, LumberChunker on two) where a mean score
 would not.

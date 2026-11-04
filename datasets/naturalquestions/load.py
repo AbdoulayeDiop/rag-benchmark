@@ -6,6 +6,12 @@ Every annotator marks a *long answer* -- the paragraph, list or table that
 answers the question -- and optionally a *short answer* span inside it, so the
 dataset carries human evidence at two granularities on genuinely long documents.
 
+Only the long answers are evidence; the short answers are kept, with their
+offsets, in `metadata.answer_spans`. A short answer is often a word or a number
+("100", "Deposition") that says nothing of what it answers: a chunk holding it
+alone is not evidence a reader could answer from. The long answer is what a
+retriever should return, as SQuAD's paragraph is.
+
 Spans are given as token indices, so this script never has to match text to find
 them: it builds the document from the token stream and keeps a token-to-character
 map, which makes every span exact by construction.
@@ -29,7 +35,8 @@ Outputs:
   data/documents/<page>.txt      one Wikipedia page per document
   data/documents_md/<page>.md    the same page as Markdown
   data/documents_html/<page>.html   the same page as clean HTML
-  data/items.jsonl               {question, answer, evidences} records
+  data/items.jsonl               {question, answer, evidences} records; the short
+                                 answers are in metadata.answer_spans
 
 Requires: huggingface_hub, pandas, pyarrow
 Run with: python datasets/naturalquestions/load.py [--max-documents 300]
@@ -277,10 +284,10 @@ def main():
             continue
         annotations = row.annotations
 
-        evidences = []
+        evidences, answer_spans = [], []
         seen = set()
 
-        def add(start_token, end_token, kind):
+        def add(start_token, end_token, kind, target):
             span = span_for(int(start_token), int(end_token), token_map)
             if span is None:
                 counts["unlocated"] += 1
@@ -295,7 +302,7 @@ def main():
             if markdown_span is None:
                 counts["no_markdown"] += 1
             counts["long" if kind == "long_answer" else "short"] += 1
-            evidences.append({
+            target.append({
                 "doc_id": doc_id,
                 "text": plain[start:end],
                 "start": start,
@@ -317,12 +324,12 @@ def main():
         short_texts = []
         for long_answer in annotations["long_answer"]:
             if long_answer["start_token"] >= 0:
-                add(long_answer["start_token"], long_answer["end_token"], "long_answer")
+                add(long_answer["start_token"], long_answer["end_token"], "long_answer", evidences)
         for short in annotations["short_answers"]:
             for start_token, end_token, text in zip(
                 short["start_token"], short["end_token"], short["text"]
             ):
-                add(start_token, end_token, "short_answer")
+                add(start_token, end_token, "short_answer", answer_spans)
                 short_texts.append(text)
 
         yes_no = [y for y in annotations["yes_no_answer"] if y != -1]
@@ -355,6 +362,7 @@ def main():
                 "split": "validation",
                 "answer_type": answer_type,
                 "short_answers": short_texts,
+                "answer_spans": answer_spans,
                 # Five people annotate each question; a question counts as
                 # answerable when at least two of them marked a long answer.
                 "annotators_with_long_answer": sum(
@@ -375,7 +383,8 @@ def main():
     print(f"Wrote {len(items):,} answerable items to {ITEMS_PATH}")
     print(f"  {counts['unanswerable']:,} unanswerable questions on the pages read left out "
           f"(no annotator found a passage)")
-    print(f"  evidence spans: {counts['long']:,} long answers, {counts['short']:,} short answers")
+    print(f"  evidence spans: {counts['long']:,} long answers; "
+          f"{counts['short']:,} short answers in metadata.answer_spans")
     if counts["unlocated"]:
         print(f"  {counts['unlocated']:,} annotated ranges held no body text (tables stripped of cells)")
     if counts["no_markdown"]:

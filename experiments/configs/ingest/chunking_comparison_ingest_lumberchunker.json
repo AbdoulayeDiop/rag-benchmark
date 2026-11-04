@@ -1,5 +1,5 @@
 {
-  "dataset": ["conditionalqa", "naturalquestions", "qasper", "squad", "techqa"],
+  "dataset": ["conditionalqa", "naturalquestions", "qasper", "squad", "techqa", "literaryqa", "triviaqa"],
   "chunking": [
     {"method": "lumberchunker", "params": {"llm_model": "openweight-large"}}
   ],

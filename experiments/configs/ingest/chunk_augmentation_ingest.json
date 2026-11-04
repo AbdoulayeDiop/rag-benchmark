@@ -1,0 +1,22 @@
+{
+  "dataset": ["conditionalqa", "techqa", "squad", "qasper", "naturalquestions", "literaryqa", "triviaqa", "gutenqa"],
+  "chunking": [
+    {"method": "fixed_token", "params": {"max_tokens": 1024, "overlap": 0}}
+  ],
+  "chunk_augmentation": [
+    {"method": "none"},
+    {"method": "title", "params": {"llm_model": "openweight-medium"}},
+    {"method": "summary", "params": {"llm_model": "openweight-medium"}},
+    {"method": "keywords", "params": {"llm_model": "openweight-medium"}},
+    {"method": "questions", "params": {"llm_model": "openweight-medium"}},
+    {"method": "chunk_summary", "params": {"llm_model": "openweight-medium"}},
+    {"method": "context", "params": {"llm_model": "openweight-medium"}}
+  ],
+  "chunk_embedding": [
+    {
+      "model": "bge-m3",
+      "tokenizer": "BAAI/bge-m3",
+      "context_length": 8192
+    }
+  ]
+}

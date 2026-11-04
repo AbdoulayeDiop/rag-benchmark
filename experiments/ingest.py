@@ -74,7 +74,10 @@ the document's `chunking` and `augmentation` -- seconds, and the tokens and
 rate-limit waits `llm.usage` counted -- and the chunks' `cost.json` adds them
 up; the index's holds a running total brought up to date after every batch.
 The `workers` the last run had are recorded too, in both, since they change
-the seconds but not the tokens. A document finished before costs were recorded has none,
+the seconds but not the tokens. The semantic chunkers keep their sentences'
+vectors in `cache/embeddings/`, so the runs of a sweep embed each sentence once;
+what the cache answered is recorded at the tokens and seconds it cost when it
+was sent, so that every run still shows its method's cost. A document finished before costs were recorded has none,
 so the totals say how many documents they cover.
 
 Every combination is checked before the first starts -- unknown keys, methods
@@ -99,7 +102,7 @@ from rag.chunking.lumberchunker import lumberchunker
 from rag.ingestion import build_bm25, embed_nodes, open_vector_store, to_nodes
 from rag.llm import get_client, usage, usage_since
 
-from experiments.common import (CHUNKS, INDEXES, RENDERINGS, append_jsonl, as_list, check_dataset,
+from experiments.common import (CHUNKS, EMBEDDING_CACHE, INDEXES, RENDERINGS, append_jsonl, as_list, check_dataset,
                                 check_keys, has_rendering, is_none, load_chunks, load_config,
                                 name, normalized, parse_arguments, read_documents, read_json,
                                 read_jsonl, relative, run_each, start_run, sweep, write_json)
@@ -297,9 +300,23 @@ def _add_up(records):
             for key, value in sorted(totals.items())}
 
 
-def _cost_since(before, started):
-    """The seconds since `started` and what `llm.usage` counted since `before`."""
-    return {"seconds": round(time.perf_counter() - started, 3), **usage_since(before)}
+def _cost_since(before, started, after=None, ended=None):
+    """The seconds from `started` to `ended` and what `llm.usage` counted from `before` to `after`.
+
+    `after` (a `usage()`) and `ended` (a `time.perf_counter()`) default to now.
+    The seconds include the embedding time of the sentences the semantic
+    chunkers' cache answered, as when they were first sent.
+    """
+    if after is None:
+        counted = usage_since(before)
+    else:
+        counted = Counter(after)
+        counted.subtract(before)
+        counted = {name: round(value, 3) if isinstance(value, float) else value
+                   for name, value in sorted(counted.items()) if value}
+    ended = time.perf_counter() if ended is None else ended
+    seconds = ended - started + counted.pop("embedding_cached_seconds", 0)
+    return {"seconds": round(seconds, 3), **counted}
 
 
 def _drop_unfinished(directory):
@@ -350,7 +367,8 @@ def chunk_corpus(directory, config, max_documents=None, workers=4, client=None):
         client = client or get_client()
     supplied = {"language": config["language"], "model": config["llm_model"], "client": client}
     if "embed_model" in accepted:
-        supplied["embed_model"] = openai_embedding(config["chunking_embedding_model"])
+        supplied["embed_model"] = openai_embedding(config["chunking_embedding_model"],
+                                                   cache=EMBEDDING_CACHE)
     arguments.update({key: value for key, value in supplied.items() if key in accepted})
 
     documents = read_documents(config["dataset"], config["rendering"], max_documents)
@@ -427,14 +445,24 @@ def build_index(chunks_directory, embedding, workers=4):
     state = {"before": usage(), "started": time.perf_counter()}
 
     def record(count):
-        """Add one stored batch's seconds and tokens to the running total."""
+        """Add one stored batch's seconds and tokens to the running total.
+
+        The counter and the clock are read once, and the next batch is costed
+        from that same reading. The other workers' requests are still answered
+        while `cost.json` is written, and a second reading after the write
+        dropped them: indexes built that way recorded 46 to 100% of their tokens
+        (ConditionalQA, recounted locally in o200k_base, which is what the
+        endpoint reports).
+        """
+        after, ended = usage(), time.perf_counter()
         cost = read_json(cost_path) if cost_path.exists() else {}
         cost["embedding"] = _add_up([cost.get("embedding", {}),
                                      {"chunks": count,
-                                      **_cost_since(state["before"], state["started"])}])
+                                      **_cost_since(state["before"], state["started"], after,
+                                                    ended)}])
         cost["workers"] = workers
         write_json(cost_path, cost)
-        state.update(before=usage(), started=time.perf_counter())
+        state.update(before=after, started=ended)
 
     store = open_vector_store(directory / "chroma", model)
     truncated = embed_nodes(store, to_nodes(chunks), model, tokenizer=embedding["tokenizer"],

@@ -39,6 +39,8 @@ EXPERIMENTS = ROOT / "experiments"
 CHUNKS = EXPERIMENTS / "chunks"
 INDEXES = EXPERIMENTS / "indexes"
 RESULTS = EXPERIMENTS / "results"
+# Vectors of the semantic chunkers' sentences, one SQLite file per model.
+EMBEDDING_CACHE = EXPERIMENTS / "cache" / "embeddings"
 
 # Directory depth of each kind of run under its tree.
 CHUNKS_DEPTH, INDEX_DEPTH, RETRIEVAL_DEPTH, RERANK_DEPTH = 4, 5, 6, 7

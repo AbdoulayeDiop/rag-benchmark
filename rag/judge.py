@@ -1,11 +1,16 @@
-"""RAGAS context precision and context recall: retrieved text judged by an LLM.
+"""RAGAS context relevance, precision and recall: retrieved text judged by an LLM.
 
 The span metrics of `evaluation` call no model but trust the spans: where they
 are loose (Qasper's merged annotators, TriviaQA's whole documents, GutenQA's
 gold chunks) or where another chunk says the same thing as the marked one,
 they can be wrong. RAGAS's two retrieval metrics judge the retrieved text
-itself, against the question's reference answer, with an LLM:
+itself with an LLM:
 
+    context_relevance@k  ContextRelevance (NVIDIA's): the first k chunks,
+                         joined, rated 0, 1 or 2 for whether they hold what
+                         the question asks, by two prompts, two calls per
+                         question; the score is the mean rating over 2. It
+                         reads the question only, no reference answer
     context_precision@k  ContextPrecision (with reference): each of the first k
                          chunks is judged useful or not in arriving at the
                          reference answer, one call per chunk; the score is
@@ -20,7 +25,15 @@ The metrics come from the `ragas` library (`ragas.metrics.collections`, its
 instructor-based implementation), not rewritten here, so the figures are
 RAGAS's own and comparable with published ones.
 
-They cost what the span metrics do not. One question takes k + 1 judge calls;
+Context relevance is the default: two calls a question against precision and
+recall's k + 1 (six at k = 5), and it needs no reference answer, so it fits
+datasets whose reference is a free-form summary or an alias list. It judges
+whether the chunks are on the question, not whether they reach the answer, and
+so is more lenient still than recall. Precision and recall are kept, to be
+asked for by name, and the three can be judged in separate passes: a question's
+verdicts on each metric are kept apart and merged (`merge`).
+
+Precision and recall cost what the span metrics do not. One question takes k + 1 judge calls;
 on SQuAD with 256-token chunks and k = 5, a question took 10.8 s for precision
 and 3.3 s for recall with gpt-oss-120b (10.3 s and 2.7 s with
 mistral-small-3-2-24b-instruct-2506), each call some 1,000-1,500 input tokens
@@ -44,11 +57,12 @@ import os
 from dotenv import load_dotenv
 from openai import AsyncOpenAI, RateLimitError
 from ragas.llms.base import llm_factory
-from ragas.metrics.collections import ContextPrecision, ContextRecall
+from ragas.metrics.collections import ContextPrecision, ContextRecall, ContextRelevance
 
 load_dotenv(override=True)
 
-METRICS = ("context_precision", "context_recall")
+METRICS = ("context_relevance", "context_precision", "context_recall")
+DEFAULT_METRICS = ("context_relevance",)
 
 
 def _rate_limited(error):
@@ -96,34 +110,42 @@ def pace(llm, requests_per_minute=None, attempts=5):
     return llm
 
 
-def judge_metrics(model, requests_per_minute=None):
-    """The RAGAS `(ContextPrecision, ContextRecall)` pair judged by `model`.
+def judge_metrics(model, requests_per_minute=None, metrics=DEFAULT_METRICS):
+    """The RAGAS metrics named in `metrics`, judged by `model`, by name.
 
-    Call it inside the event loop that will run them. `max_output_tokens`
-    leaves a reasoning judge (gpt-oss-120b) room to think before it answers.
+    Call it inside the event loop that will run them.
     """
     # No retries in the client: its own, a second apart, would spend the
     # judge's requests a minute on refusals. `pace` retries instead.
     client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY", ""),
                          base_url=os.getenv("OPENAI_API_BASE"), max_retries=0)
     llm = pace(llm_factory(model, client=client, temperature=0.0), requests_per_minute)
-    return ContextPrecision(llm=llm), ContextRecall(llm=llm)
+    classes = {"context_relevance": ContextRelevance, "context_precision": ContextPrecision,
+               "context_recall": ContextRecall}
+    return {name: classes[name](llm=llm) for name in metrics}
 
 
-async def judge(question, reference, contexts, precision, recall):
-    """Context precision and recall of `contexts` for one question, or the error that stopped it.
+async def judge(question, reference, contexts, metrics):
+    """The `metrics` (from `judge_metrics`) of `contexts` for one question, or the error that stopped it.
 
     A question whose judging fails (an answer that does not parse after
     instructor's own retries) returns `{"error": ...}` rather than raising, so
     hours of judging are not stopped for one question.
     """
+    scores = {}
     try:
-        scores = {
-            "context_precision": (await precision.ascore(
-                user_input=question, reference=reference, retrieved_contexts=contexts)).value,
-            "context_recall": (await recall.ascore(
-                user_input=question, reference=reference, retrieved_contexts=contexts)).value,
-        }
+        for name, metric in metrics.items():
+            if name == "context_relevance":
+                value = (await metric.ascore(user_input=question,
+                                             retrieved_contexts=contexts)).value
+                # ContextRelevance swallows its judges' errors and returns NaN
+                # when neither gave a rating: a failure, to be judged again.
+                if math.isnan(value):
+                    raise ValueError("neither context relevance judge gave a rating")
+            else:
+                value = (await metric.ascore(user_input=question, reference=reference,
+                                             retrieved_contexts=contexts)).value
+            scores[name] = value
     except Exception as error:
         return {"error": f"{type(error).__name__}: {error}"[:500]}
     # RAGAS adds 1e-10 to the precision's denominator, and gives NaN recall
@@ -132,11 +154,29 @@ async def judge(question, reference, contexts, precision, recall):
             for name, value in scores.items()}
 
 
-def summarize(records, k):
-    """Mean of each metric over the questions judged, with the counts behind it."""
-    summary = {"items": len(records),
-               "failed": sum("error" in record for record in records)}
+def merge(records):
+    """Each question's verdicts, one record per id, from records each holding some metrics.
+
+    A later record adds its metrics to an earlier one's, so metrics judged in
+    separate passes come together. Records with an error are left out.
+    """
+    merged = {}
+    for record in records:
+        if "error" not in record:
+            merged.setdefault(record["id"], {}).update(record)
+    return merged
+
+
+def summarize(records, k, items, failed=0):
+    """Mean of each metric judged over `records` (merged), with the counts behind it.
+
+    `items` is the size of the sample, and `failed` the number of its questions
+    that still lack a metric asked for, their judging having failed.
+    """
+    summary = {"items": items, "failed": failed}
     for name in METRICS:
+        if not any(name in record for record in records):
+            continue
         values = [record[name] for record in records if record.get(name) is not None]
         summary[f"{name}@{k}"] = sum(values) / len(values) if values else None
         summary[f"{name}_items"] = len(values)

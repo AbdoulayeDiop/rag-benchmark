@@ -4,9 +4,10 @@
 loses the heading levels needed to compare structure-aware chunking against flat
 text. `extract_blocks` below is that function's `extract_raw_text` with a single
 change: it yields (tag name, text) pairs instead of joining the text away. Every
-soup transformation and regex is copied unchanged, and `load.py` asserts that
-re-joining the blocks reproduces the vendored output byte for byte, so the plain
-`.txt` rendering cannot drift from upstream.
+soup transformation and regex is copied unchanged, and `load.py` checks that
+re-joining the blocks reproduces the vendored output byte for byte, so the
+structured renderings cannot drift from the plain `.txt` one, which is upstream's
+cleaned text with a blank line between paragraphs.
 
 Keeping this separate from load.py makes the adapted code easy to diff against
 vendor/literaryqa/clean.py when the pin is updated.

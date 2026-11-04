@@ -1,0 +1,10 @@
+{
+  "retrieval": "*/txt/fixed_token-max_tokens=1024-overlap=0/none/bge-m3/*-top_k=50",
+  "reranking": [
+    {"method": "cross_encoder",
+     "params": {"model": "bge-reranker-v2-m3", "top_k": 10,
+                "max_tokens": 8192, "tokenizer": "BAAI/bge-m3"}}
+  ],
+  "max_items": 300,
+  "workers": 16
+}

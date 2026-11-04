@@ -43,6 +43,14 @@ annotator gave an answer -- and only the papers that keep one are written: the
 experiments score retrieval, and an unanswerable question has nothing to
 retrieve.
 
+An answer that begins "Answer with content missing:" counts as no answer, and
+its evidence is dropped. The annotator found the answer in a part of the paper
+that Qasper's text lost -- a section whose paragraphs are gone, a table, a list
+or a formula -- and could only point at what was left, often the bare heading
+("Experimental Setup", with nothing under it). The answer is not in the
+document, so no retriever can find it. A question no other annotator answered
+is left out.
+
 Outputs:
   data/documents/<arxiv id>.txt      one paper per document, plain text
   data/documents_md/<arxiv id>.md    the same paper with Markdown headings
@@ -81,6 +89,8 @@ LEVEL_SEPARATOR = " ::: "
 # Evidence pointing at a figure or table is stored with this prefix, followed by
 # the caption verbatim. It is dropped.
 FLOAT_PREFIX = "FLOAT SELECTED: "
+# An abstractive answer whose content is not in the paper's text.
+CONTENT_MISSING = "Answer with content missing"
 
 
 def squeeze(text):
@@ -218,6 +228,8 @@ def format_answer(answer):
     if answer["extractive_spans"]:
         return "; ".join(span.strip() for span in answer["extractive_spans"]), "extractive"
     if answer["free_form_answer"]:
+        if answer["free_form_answer"].startswith(CONTENT_MISSING):
+            return answer["free_form_answer"], "content_missing"
         return answer["free_form_answer"], "abstractive"
     if answer["yes_no"] is not None:
         return ("Yes" if answer["yes_no"] else "No"), "yes_no"
@@ -241,19 +253,23 @@ def build_items(paper_id, paper, split, blocks, plain, markdown, spans, counts):
     items = []
     for question in paper["qas"]:
         annotations = [format_answer(a["answer"]) for a in question["answers"]]
-        # The first annotator who could answer; a question every annotator
-        # marked unanswerable is left out.
+        # The first annotator who could answer from the text; a question no
+        # annotator could is left out.
         answer, answer_type = next(
-            ((a, t) for a, t in annotations if t != "unanswerable"), (None, None)
+            ((a, t) for a, t in annotations if t not in ("unanswerable", "content_missing")),
+            (None, None)
         )
         if answer is None:
-            counts["unanswerable"] += 1
+            missing = any(t == "content_missing" for _, t in annotations)
+            counts["content_missing" if missing else "unanswerable"] += 1
             continue
 
         evidences = []
         seen = set()
         captions = 0
-        for annotation in question["answers"]:
+        for annotation, (_, kind) in zip(question["answers"], annotations):
+            if kind == "content_missing":
+                continue
             for excerpt in annotation["answer"]["evidence"]:
                 if excerpt.startswith(FLOAT_PREFIX):
                     captions += 1
@@ -319,7 +335,7 @@ def main():
             stale.unlink()
     all_items = []
     counts = {"exact": 0, "folded": 0, "section": 0, "unlocated": 0, "captions": 0,
-              "figure_only": 0, "unanswerable": 0}
+              "figure_only": 0, "unanswerable": 0, "content_missing": 0}
     lengths = []
 
     for split in args.splits:
@@ -348,7 +364,8 @@ def main():
     print(f"Wrote {len(all_items):,} answerable items to {ITEMS_PATH}")
     print(f"  {evidenced:,} carry evidence; {len(all_items) - evidenced:,} do not; "
           f"{counts['unanswerable']:,} questions every annotator marked unanswerable "
-          f"left out")
+          f"left out, and {counts['content_missing']:,} answered only with content the "
+          f"text lacks")
     print(f"  evidence spans located: {counts['exact']:,} verbatim, {counts['folded']:,} "
           f"after whitespace folding, {counts['section']:,} headings widened to their "
           f"section, {counts['unlocated']:,} unlocated")

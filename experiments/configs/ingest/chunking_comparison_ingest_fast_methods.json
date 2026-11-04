@@ -1,0 +1,19 @@
+{
+  "dataset": ["conditionalqa", "gutenqa", "naturalquestions", "qasper", "squad", "techqa", "triviaqa", "literaryqa"],
+  "chunking": [
+    {"method": "fixed_token", "params": {"max_tokens": [256, 512, 1024], "overlap": [0, 0.25]}},
+    {"method": "sentence", "params": {"max_tokens": [256, 512, 1024], "overlap": [0, 0.25]}},
+    {"method": "markdown", "params": {"max_tokens": [null, 256, 512, 1024]}},
+    {"method": "html", "params": {"max_tokens": [null, 256, 512, 1024]}}
+  ],
+  "chunk_augmentation": [
+    {"method": "none"}
+  ],
+  "chunk_embedding": [
+    {
+      "model": "bge-m3",
+      "tokenizer": "BAAI/bge-m3",
+      "context_length": 8192
+    }
+  ]
+}

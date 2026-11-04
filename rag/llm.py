@@ -17,7 +17,10 @@ chat, embedding and rerank answer in its `usage`, and a hook on the HTTP
 client adds them up as the answers arrive, which reaches calls made inside
 other libraries too -- the semantic chunkers embed through LlamaIndex's client,
 built with `count_usage` as its hook. `usage()` reads the totals and
-`usage_since` what a stretch of work added to them. Tokens are the cost to
+`usage_since` what a stretch of work added to them. The endpoint used here
+reports an embedding's tokens in o200k_base, not in the model's own tokenizer:
+"hello world" is 2 tokens, bge-m3's tokenizer makes 5, and six English and
+Polish texts matched o200k_base exactly (measured 2026-10-27). Tokens are the cost to
 compare for the LLM methods: their time is mostly spent under the endpoint's
 128,000 input tokens a minute, and the minutes waited out after a refusal are
 counted apart, as `rate_limit_seconds`.
@@ -69,6 +72,20 @@ def count_usage(response):
                llm_output_tokens=usage.get("completion_tokens", 0), llm_requests=1)
     else:
         _count(**{f"{kind}_tokens": usage.get("prompt_tokens", 0), f"{kind}_requests": 1})
+
+
+def count_cached(kind, texts, tokens, seconds):
+    """Count what a cache answered in place of the endpoint as if it had been sent.
+
+    `kind` is a name from `ROUTES`, "embedding" for the semantic chunkers'
+    cache. `tokens` and `seconds` are what those texts cost when they were
+    first sent: the tokens are added to `<kind>_tokens`, and the seconds are
+    counted as `<kind>_cached_seconds` for the caller to add to the time it
+    measures, so a run that reads from the cache still records what its
+    method costs. `<kind>_cached_texts` says how many texts came from it.
+    """
+    _count(**{f"{kind}_tokens": tokens, f"{kind}_cached_texts": texts,
+              f"{kind}_cached_seconds": float(seconds)})
 
 
 def usage(thread=False):

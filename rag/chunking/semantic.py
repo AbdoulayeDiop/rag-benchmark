@@ -24,29 +24,110 @@ with two encoders is two different experiments.
 Embeddings come from an OpenAI-compatible endpoint. `openai_embedding` reads the
 usual environment (OPENAI_API_KEY, OPENAI_API_BASE) and takes a `proxy`, since
 the endpoint is not always reachable directly.
+
+Every sentence of a document is embedded, and a sweep embeds them all again:
+three `breakpoint_percentile` values over one dataset send the same sentence
+windows three times, though only the cut that follows differs. So
+`openai_embedding` takes a `cache`, a directory where each text's vector is
+kept, in one SQLite file per model, keyed by the text's hash. A text met before
+-- in another run of the sweep, a run started again, or a window `tiled` or
+`clustered` shares with `semantic` -- is read back instead of sent. SQLite
+rather than a JSON file because the cache grows a request at a time and a run
+stopped halfway must keep what it paid for without a resume step of its own.
 """
 
 import os
+import re
+import sqlite3
+import time
+from hashlib import sha256
+from pathlib import Path
 
 import numpy as np
 
 from dotenv import load_dotenv
+from llama_index.core.bridge.pydantic import PrivateAttr
 from llama_index.core.node_parser import SemanticSplitterNodeParser
-from llama_index.core.utils import get_tokenizer
 from llama_index.embeddings.openai_like import OpenAILikeEmbedding
 from openai import DefaultHttpxClient
 from scipy.sparse import diags
 from sklearn.cluster import AgglomerativeClustering
 
-from ..llm import count_usage
+from ..llm import count_cached, count_usage, usage, usage_since
 
 from .base import split_spans, to_chunks
 from .segment import sentence_pieces, sentence_spans
 
 load_dotenv(override=True)
 
+# SQLite allows at most 999 parameters in one statement in older builds.
+_LOOKUP_SIZE = 500
+
+
+def _open_cache(directory, model):
+    """Open, creating it if need be, the cache file of `model` in `directory`."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{re.sub(r'[^\w.-]', '_', model)}.sqlite"
+    connection = sqlite3.connect(path, check_same_thread=False)
+    connection.execute("CREATE TABLE IF NOT EXISTS embeddings (key TEXT PRIMARY KEY, "
+                       "vector BLOB NOT NULL, tokens REAL NOT NULL, seconds REAL NOT NULL)")
+    return connection
+
+
+def _as_vector(blob):
+    return np.frombuffer(blob, dtype=np.float32).astype(float).tolist()
+
+
+class _CachedEmbedding(OpenAILikeEmbedding):
+    """OpenAILikeEmbedding that reads vectors from a cache and adds the ones it sends for.
+
+    A subclass because LlamaIndex's SemanticSplitterNodeParser takes an
+    embedding model, not a function; `_get_text_embeddings` is the one method
+    every batch of every chunker here goes through.
+    """
+
+    _cache: sqlite3.Connection = PrivateAttr()
+
+    def _get_text_embeddings(self, texts):
+        keys = [sha256(text.encode("utf-8")).hexdigest() for text in texts]
+        found = {}
+        unique = list(dict.fromkeys(keys))
+        for start in range(0, len(unique), _LOOKUP_SIZE):
+            part = unique[start:start + _LOOKUP_SIZE]
+            rows = self._cache.execute(
+                f"SELECT key, vector, tokens, seconds FROM embeddings WHERE key IN "
+                f"({', '.join('?' * len(part))})", part)
+            found.update({key: row for key, *row in rows})
+        hits = [key for key in keys if key in found]
+        if hits:
+            count_cached("embedding", len(hits), sum(found[key][1] for key in hits),
+                         sum(found[key][2] for key in hits))
+
+        missing = {key: text for key, text in zip(keys, texts) if key not in found}
+        if missing:
+            before, started = usage(thread=True), time.perf_counter()
+            vectors = super()._get_text_embeddings(list(missing.values()))
+            seconds = time.perf_counter() - started
+            # The endpoint reports one total per request, and the request takes
+            # one time; each text is given a share of both by length, which is
+            # exact again summed over a request.
+            tokens = usage_since(before, thread=True).get("embedding_tokens", 0)
+            characters = sum(len(text) for text in missing.values()) or 1
+            rows = [(key, np.asarray(vector, dtype=np.float32).tobytes(),
+                     tokens * len(text) / characters, seconds * len(text) / characters)
+                    for (key, text), vector in zip(missing.items(), vectors)]
+            with self._cache:
+                self._cache.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?, ?, ?)",
+                                        rows)
+            found.update({key: row for key, *row in rows})
+        # Sent or not, every vector comes back through float32, as stored, so a
+        # run reading from the cache cuts exactly where the first one did.
+        return [_as_vector(found[key][0]) for key in keys]
+
+
 def openai_embedding(model, api_key=None, api_base=None,
-                     proxy=None, batch_size=64, timeout=60.0, **kwargs):
+                     proxy=None, batch_size=64, timeout=60.0, cache=None, **kwargs):
     """Build an embedding client for any OpenAI-compatible endpoint.
 
     OpenAILikeEmbedding is used rather than OpenAIEmbedding because the latter
@@ -63,13 +144,17 @@ def openai_embedding(model, api_key=None, api_base=None,
     `api_key` and `api_base` default to OPENAI_API_KEY and OPENAI_API_BASE.
     `proxy` is an http(s) proxy URL; it is applied by handing the client its own
     httpx client, which is the only way through to the underlying SDK.
-    Anything else -- `dimensions`, `max_retries` -- passes straight through.
+    `cache` is a directory to keep vectors in and read them back from (see the
+    module docstring), each with the tokens and seconds it cost when it was
+    sent; what the cache answers is counted by `llm.usage` at that cost (see
+    `llm.count_cached`). Anything else -- `dimensions`,
+    `max_retries` -- passes straight through.
     """
     # Its own HTTP client, so that its calls are counted with every other's
     # (see `llm.count_usage`).
     options = {"proxy": proxy, "timeout": timeout} if proxy else {}
     client = DefaultHttpxClient(event_hooks={"response": [count_usage]}, **options)
-    return OpenAILikeEmbedding(
+    embedding = (_CachedEmbedding if cache else OpenAILikeEmbedding)(
         model_name=model,
         api_key=api_key or os.environ.get("OPENAI_API_KEY"),
         api_base=api_base or os.environ.get("OPENAI_API_BASE"),
@@ -78,6 +163,9 @@ def openai_embedding(model, api_key=None, api_base=None,
         http_client=client,
         **kwargs,
     )
+    if cache:
+        embedding._cache = _open_cache(cache, model)
+    return embedding
 
 
 def semantic(document, embed_model, breakpoint_percentile=95, buffer_size=1,
@@ -109,41 +197,18 @@ def _window(document, sentences, position, buffer):
     return document[sentences[first_sentence][0]:sentences[last_sentence][1]]
 
 
-def _extent(node, merge_children, sentence_count, sentences):
-    """Character span covered by one node of the merge tree.
-
-    Merges are constrained to neighbours, so a node always covers a contiguous
-    run of sentences, and its extent is its first sentence's start to its last
-    sentence's end. Finding those means walking down to the node's leaves.
-    """
-    to_visit, sentences_below = [node], []
-    while to_visit:
-        current = to_visit.pop()
-        if current < sentence_count:
-            sentences_below.append(current)
-        else:
-            to_visit.extend(merge_children[current - sentence_count])
-    return (sentences[min(sentences_below)][0],
-            sentences[max(sentences_below)][1])
-
-
-def clustered(document, embed_model, percentile=95, threshold=None, max_tokens=1024,
-              buffer=1, language="auto", doc_id=""):
+def clustered(document, embed_model, percentile=95, threshold=None, buffer=1,
+              language="auto", doc_id=""):
     """Chunk `document` by clustering its sentences, adjacent ones only.
 
     Each sentence is embedded together with its `buffer` neighbours on either
     side, so a short line is judged in context rather than on its own; the chunk
     boundaries still fall between sentences.
 
-    Clustering merges the closest pair of neighbouring groups over and over,
-    building a tree. The chunks are read off that tree from the root down: a
-    node becomes a chunk when it holds at most `max_tokens` tokens and was
-    formed by a merge closer than the distance cut; otherwise its two halves are
-    examined in turn. So a chunk is the largest coherent group that still fits.
-
-    Tokens are counted with the same tokenizer the other methods size by, so a
-    budget means the same thing across all of them -- which characters would
-    not, since Polish costs about twice as many tokens per character as English.
+    Clustering merges the closest pair of neighbouring groups over and over, and
+    stops merging at the distance cut (sklearn's `distance_threshold`): each
+    cluster left is one chunk. A chunk is therefore as long as its subject
+    lasts, with no token budget.
 
     The cut is `percentile` of the distances between neighbouring sentences in
     this document -- 95 keeps only the outlying gaps as boundaries, which is
@@ -165,51 +230,25 @@ def clustered(document, embed_model, percentile=95, threshold=None, max_tokens=1
         threshold = float(np.percentile(neighbour_distances, percentile))
 
     # The connectivity graph is the chain 0-1-2-...-n: a group may only ever
-    # merge with the one beside it, so every node covers a contiguous run and
-    # the document keeps its order. Clustering runs all the way to a single
-    # root, because the whole tree is what the chunks are read from.
+    # merge with the one beside it, so every cluster is a contiguous run of
+    # sentences and the document keeps its order.
     neighbour_graph = diags([np.ones(sentence_count - 1), np.ones(sentence_count - 1)],
                             offsets=[-1, 1], format="csr")
-    tree = AgglomerativeClustering(
-        n_clusters=1,
+    labels = AgglomerativeClustering(
+        n_clusters=None,
+        distance_threshold=threshold,
         metric="cosine",
         linkage="average",
         connectivity=neighbour_graph,
-        compute_distances=True,
-    ).fit(sentence_vectors)
+    ).fit(sentence_vectors).labels_
 
-    # sklearn numbers the tree in one flat sequence: 0 .. sentence_count-1 are
-    # the sentences, and the node formed by merge i is numbered
-    # sentence_count + i. Subtracting sentence_count from a node number is
-    # therefore how to look its merge up in children_ and distances_.
-    merge_childrens, merge_distances = tree.children_, tree.distances_
-    root = sentence_count + len(merge_childrens) - 1
-    count_tokens = get_tokenizer()
-
-    chunk_spans, to_visit = [], [root]
-    while to_visit:
-        node = to_visit.pop()
-        if node < sentence_count:
-            chunk_spans.append(sentences[node])
-            continue
-
-        merge = node - sentence_count
-        start, end = _extent(node, merge_childrens, sentence_count, sentences)
-        fits_budget = len(count_tokens(document[start:end])) <= max_tokens
-        # How far apart the two halves were when they were joined: a merge
-        # above the cut reached across a change of subject, so the node is not
-        # one coherent passage however well it fits.
-        is_coherent = merge_distances[merge] <= threshold
-
-        if fits_budget and is_coherent:
-            chunk_spans.append((start, end))
-        else:
-            to_visit.extend(merge_childrens[merge])
-
-    # The two halves of a merge are not stored in positional order, so the walk
-    # above yields nodes in tree order; sorting puts the chunks back in
-    # document order.
-    return to_chunks(document, sorted(chunk_spans), doc_id)
+    # Clusters are contiguous, so a chunk ends wherever the label changes.
+    spans, first = [], 0
+    for position in range(1, sentence_count + 1):
+        if position == sentence_count or labels[position] != labels[first]:
+            spans.append((sentences[first][0], sentences[position - 1][1]))
+            first = position
+    return to_chunks(document, spans, doc_id)
 
 
 def _blocks(document, sentences, block):

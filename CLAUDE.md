@@ -6,7 +6,7 @@ Guidance for Claude Code when working in this repository.
 
 Experiments comparing RAG methods stage by stage: dataset preparation, chunking,
 chunk augmentation, embedding, retrieval, reranking and retrieval evaluation
-(generation, and the RAGAS metrics that need it, are not written yet; RAGAS context precision and recall are). [README.md](README.md) is the methodology record: dataset statistics,
+(generation, and the RAGAS metrics that need it, are not written yet; RAGAS context relevance, precision and recall are). [README.md](README.md) is the methodology record: dataset statistics,
 per-dataset processing decisions and cost tables live there. Keep it in step
 with the code when a method or a loader changes.
 
@@ -17,10 +17,10 @@ split in two:
   its inputs, models and directories as arguments; nothing in it reads a
   dataset, a configuration file or a model name from the environment.
 - `experiments/` holds one script per stage (`ingest`, `retrieve`, `rerank`,
-  `evaluate`) plus `compare` and `compare_chunking`. Each takes one JSON
-  configuration file, decides where runs live on disk, and resumes what a
-  stopped run left. They are run as modules (`-m experiments.ingest`), so that
-  `rag` is importable.
+  `evaluate`). Each takes one JSON configuration file, decides where runs live
+  on disk, and resumes what a stopped run left. They are run as modules
+  (`-m experiments.ingest`), so that `rag` is importable. The results are read
+  in the notebook `experiments/results_analysis.ipynb`.
 
 ## Commands
 
@@ -34,9 +34,8 @@ Windows, Python 3.13, virtualenv in `.venv`. Run everything from the repository 
 .venv\Scripts\python.exe -m experiments.retrieve experiments/configs/retrieve_dense.json
 .venv\Scripts\python.exe -m experiments.rerank <config>.json
 .venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_spans.json    # span metrics
-.venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_ragas.json    # and RAGAS
-.venv\Scripts\python.exe -m experiments.compare                                            # Markdown table per dataset
-.venv\Scripts\python.exe -m experiments.compare_chunking                                   # chunking methods, baseline pipeline only
+.venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_ragas_relevance.json   # and RAGAS context relevance
+.venv\Scripts\python.exe -m experiments.evaluate experiments/configs/evaluate_ragas.json    # and RAGAS precision and recall
 ```
 
 Every experiment script takes `--dry-run` (list the runs) and `--keep-going`
@@ -55,7 +54,7 @@ docstring:
   `workers`.
 - `evaluate`: `results` (retrieval or reranking runs), `max_items` (the first
   that many questions of the sample order, for the span metrics and the RAGAS
-  sample alike), `ragas` (`judge_model`, `k`, `max_items`,
+  sample alike), `ragas` (`judge_model`, `k`, `max_items`, `metrics` (default `context_relevance`),
   `requests_per_minute`, `workers`).
 
 A list inside `params` is a sweep. A small `max_documents` run is the quickest
@@ -98,16 +97,16 @@ query–document pair over 8,192 tokens.
 | `rag/retrieval.py` | `dense`, `sparse`, `hybrid` (reciprocal rank fusion) over those stores; returns `(Chunk, score)` pairs |
 | `rag/rerank.py` | `rerank()` through the endpoint's `/rerank`, on the plain OpenAI client's `post`; cuts chunks to the pair limit |
 | `rag/evaluation.py` | Span metrics of one ranking (hit, MRR, nDCG, evidence recall, doc hit) |
-| `rag/judge.py` | RAGAS `ContextPrecision` and `ContextRecall`, paced to the judge's requests per minute |
+| `rag/judge.py` | RAGAS `ContextRelevance` (the default), `ContextPrecision` and `ContextRecall`, paced to the judge's requests per minute; verdicts of separate passes merged per question |
 | `experiments/common.py` | The layout on disk, JSON I/O, sweeps, target resolution (`resolve`), dataset reading (`read_documents`, `load_items`), the shared run loop |
 | `experiments/ingest.py` | Documents → chunks → augmented chunks (`experiments/chunks/`), then Chroma collection and BM25 index per embedding model (`experiments/indexes/`), resumable per document and per batch |
 | `experiments/retrieve.py`, `rerank.py` | Rankings per question into `experiments/results/<index>/<retrieval>/[<rerank>/]ranking.jsonl` |
 | `experiments/evaluate.py` | Span metrics, and RAGAS on a sample (200) with chunks shown via `build_text_for_llm`, into the run's `evaluation/summary.json`; RAGAS verdicts in `evaluation/ragas-<judge>-k=<k>.jsonl` |
 | `experiments/chunks/<dataset>/<rendering>/<chunking>/<augmentation>/` | `config.json`, `chunks.jsonl` (the checkpoint and verification record, not read by retrieval), `documents.jsonl` (each document's chunking and augmentation cost), `cost.json`. Gitignored |
 | `experiments/indexes/<chunks path>/<embedding model>/` | `config.json` (names its chunks directory), `chroma/`, `bm25/`, `cost.json` (embedding). Gitignored |
+| `experiments/cache/embeddings/<model>.sqlite` | The semantic chunkers' sentence vectors, keyed by the text's sha256 (`openai_embedding(model, cache=...)`), so a sweep embeds each sentence once; each vector keeps the tokens and seconds it cost, which a hit adds to the run's cost. Gitignored |
 | `experiments/results/<index path>/<retrieval>/[<rerank>/]` | `config.json`, `ranking.jsonl` (`[doc_id, start, end, chunk index, score]` per chunk, and the question's cost; the checkpoint), `evaluation/`. Gitignored |
-| `experiments/compare.py` | Every `evaluation/summary.json` as one Markdown table per dataset: each method's best parameters on the first metric (default `evidence_recall@5`), or every combination with `--all`; `--cost` adds build cost per document and query seconds |
-| `experiments/compare_chunking.py` | The chunking comparison: only results of the baseline pipeline (no augmentation, bge-m3, dense, no reranking), each method at its best per dataset, and an overview of methods by datasets with the mean difference to `fixed_token`; `--judge` adds RAGAS |
+| `experiments/results_analysis.ipynb` | Every `evaluation/summary.json` in one table; the chunking comparison on the baseline pipeline (no augmentation, bge-m3, dense, no reranking), each method at its best per dataset with the mean difference to `fixed_token`; parameter sensitivity, score against chunk length, RAGAS against the span metrics on the same questions, and total build cost against corpus size |
 | `experiments/configs/*.json` | Configuration files of the experiment scripts |
 | `experiments/*_eval*.json` | Whole comparison grids in the former runner's format (one key per stage); kept as the record of planned comparisons, run stage by stage until a runner reads them again |
 | `app.py` | Streamlit chunk visualizer |

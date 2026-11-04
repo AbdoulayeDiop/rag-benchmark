@@ -255,7 +255,6 @@ elif method == "Semantic Tiled / TextTiling (tiled)":
     params["language"] = st.sidebar.selectbox("Language (pysbd code):", options=["auto", "en", "pl", "fr", "de", "es"], index=0)
 
 elif method == "Semantic Clustered (clustered)":
-    params["max_tokens"] = st.sidebar.number_input("Max Tokens:", min_value=20, max_value=4096, value=512, step=32)
     params["percentile"] = st.sidebar.slider("Distance Percentile Cut:", min_value=50, max_value=99, value=95)
     params["buffer"] = st.sidebar.slider("Buffer Size:", min_value=1, max_value=5, value=1)
     params["language"] = st.sidebar.selectbox("Language (pysbd code):", options=["auto", "en", "pl", "fr", "de", "es"], index=0)
@@ -375,7 +374,6 @@ def run_chunker(doc_text, method_name, method_params):
             doc_text,
             embed_model=embed_client,
             percentile=method_params["percentile"],
-            max_tokens=method_params["max_tokens"],
             buffer=method_params["buffer"],
             language=method_params["language"],
         )

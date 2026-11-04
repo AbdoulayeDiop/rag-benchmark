@@ -31,8 +31,10 @@ the title is added, as for Qasper and GutenQA.
 
 Because the source is HTML with real heading tags, each book is written three
 ways -- plain text, Markdown and HTML -- so that structure-aware chunking can be
-compared against flat text. All three contain the same cleaned content; they
-differ only in whether heading levels are marked.
+compared against flat text. All three contain the same cleaned content, one
+paragraph per block with a blank line between paragraphs; they differ only in
+whether heading levels are marked. Upstream's cleaned text has the same lines
+with no blank line between them (see `clean_book`).
 
 Outputs:
   data/documents/<gutenberg id>.txt     one cleaned book per document
@@ -94,10 +96,18 @@ def clean_book(book_id, html):
     writes with the platform default encoding -- which mangles or fails on
     non-cp1252 characters on Windows -- and returns nothing. The cleaning steps
     below are unchanged from upstream, including `normalize=True`.
+
+    One thing is added: the paragraph separator. `remove_gutenberg_info` drops
+    the blank line `extract_raw_text` puts between blocks, which leaves one
+    paragraph per line and no blank line in the whole book (47 of 47 books).
+    Everything here finds paragraphs by blank lines, so a book was one paragraph:
+    LumberChunker returned each as a single chunk, without one LLM call, and pysbd
+    segmented whole books at once. The lines are joined with a blank line, as the
+    Markdown rendering joins them, so the two differ only in heading marks; a
+    poem's lines are paragraphs of their own in both.
     """
-    return normalize(
-        remove_gutenberg_info(raw_text=extract_raw_text(html), gt_id=book_id, log_file=None)
-    )
+    cleaned = remove_gutenberg_info(raw_text=extract_raw_text(html), gt_id=book_id, log_file=None)
+    return normalize("\n\n".join(cleaned.split("\n")))
 
 
 def tagged_lines(blocks):

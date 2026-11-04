@@ -6,3 +6,5 @@ results/
 experiments/chunks/
 experiments/indexes/
 experiments/results/
+experiments/cache/
+.env

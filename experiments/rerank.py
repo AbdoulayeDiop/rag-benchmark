@@ -20,7 +20,8 @@ pattern over such paths, "all", or a list of them. The only method is
 every retrieved chunk is scored and the best `top_k` (10 if left out) kept,
 and a chunk too long for the model's pair limit is cut to `max_tokens`,
 counted by `tokenizer`. `max_items` reranks the first that many questions of
-the retrieval run; left out, all of them. `workers` is how many questions are
+the retrieval run that are still in the dataset's `items.jsonl`; left out, all
+of them. `workers` is how many questions are
 reranked at once (16).
 
 Each run writes, under the retrieval run's directory,
@@ -46,7 +47,7 @@ from rag.embedding import load_tokenizer
 from rag.llm import get_client, usage, usage_since
 from rag.rerank import rerank
 
-from experiments.common import (INDEXES, RESULTS, RETRIEVAL_DEPTH, append_jsonl, check_keys,
+from experiments.common import (DATASETS, INDEXES, RESULTS, RETRIEVAL_DEPTH, append_jsonl, check_keys,
                                 index_chunks, is_none, load_chunks, load_config, name,
                                 parse_arguments, read_json, read_jsonl, relative, resolve, run_each,
                                 start_run, sweep)
@@ -104,7 +105,13 @@ def run_rerank(retrieval_directory, option, max_items=None, workers=16):
     done = {record["id"] for record in read_jsonl(directory / "ranking.jsonl")}
     start_run(directory, config, started=bool(done))
 
-    records = read_jsonl(retrieval_directory / "ranking.jsonl")[:max_items]
+    # A retrieval run resumed after its dataset was rebuilt still holds the questions the
+    # rebuild dropped (6 of 306 on Qasper). Evaluation leaves them out, so here they would
+    # take the place of questions that are scored: they are skipped before `max_items`.
+    dataset = retrieval_config["chunks_config"]["dataset"]
+    current = {item["id"] for item in read_jsonl(DATASETS / dataset / "data" / "items.jsonl")}
+    records = [record for record in read_jsonl(retrieval_directory / "ranking.jsonl")
+               if record["id"] in current][:max_items]
     todo = [record for record in records if record["id"] not in done]
     print(f"{relative(directory, RESULTS)}: {len(records)} questions ({len(done)} done)")
     if not todo:
