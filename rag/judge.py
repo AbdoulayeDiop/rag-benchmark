@@ -119,7 +119,7 @@ def judge_metrics(model, requests_per_minute=None, metrics=DEFAULT_METRICS):
     # judge's requests a minute on refusals. `pace` retries instead.
     client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY", ""),
                          base_url=os.getenv("OPENAI_API_BASE"), max_retries=0)
-    llm = pace(llm_factory(model, client=client, temperature=0.0), requests_per_minute)
+    llm = pace(llm_factory(model, client=client, temperature=0.0, max_tokens=None), requests_per_minute)
     classes = {"context_relevance": ContextRelevance, "context_precision": ContextPrecision,
                "context_recall": ContextRecall}
     return {name: classes[name](llm=llm) for name in metrics}
