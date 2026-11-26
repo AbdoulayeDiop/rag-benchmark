@@ -1,0 +1,10 @@
+{
+  "description": "The chunking comparison's dense retrieval again, 100 chunks deep, for the metrics at a token budget: 50 chunks of small chunkers (Markdown, semantic) do not fill 4,096 tokens. LiteraryQA and TriviaQA have no evidence spans, so only RAGAS context recall at a budget compares chunkings there. The top_k=50 runs stay the baseline. Run: .venv\\Scripts\\python.exe -m experiments.retrieve experiments/configs/retrieve/chunking_comparison_retrieve_top100.json",
+  "index": ["conditionalqa/*/*/none/bge-m3", "gutenqa/*/*/none/bge-m3", "naturalquestions/*/*/none/bge-m3",
+            "qasper/*/*/none/bge-m3", "squad/*/*/none/bge-m3",
+            "literaryqa/*/*/none/bge-m3", "triviaqa/*/*/none/bge-m3"],
+  "retrieval": [
+    {"method": "dense", "params": {"top_k": 100}}
+  ],
+  "max_items": 300
+}

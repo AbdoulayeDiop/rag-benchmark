@@ -1,0 +1,9 @@
+{
+  "results": ["*/txt/*/*/*/*-top_k=100", "*/md/*/*/*/*-top_k=100"],
+  "ragas": {
+    "judge_model": "openweight-large",
+    "budget": 2048,
+    "max_items": 50,
+    "metrics": ["context_recall", "context_relevance"]
+  }
+}
