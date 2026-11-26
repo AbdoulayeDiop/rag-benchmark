@@ -1,5 +1,5 @@
 {
-  "dataset": ["conditionalqa", "naturalquestions", "qasper", "squad", "techqa", "literaryqa", "triviaqa"],
+  "dataset": ["conditionalqa", "naturalquestions", "qasper", "squad", "literaryqa", "triviaqa"],
   "chunking": [
     {"method": "semantic", "params": {"embedding_model": "bge-m3"}},
     {"method": "semantic", "params": {"embedding_model": "bge-m3", "breakpoint_percentile": [80, 90]}}

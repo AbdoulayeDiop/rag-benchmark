@@ -1,16 +1,16 @@
 {
-  "dataset": ["conditionalqa", "techqa", "squad", "qasper", "naturalquestions", "literaryqa", "triviaqa", "gutenqa"],
+  "dataset": ["conditionalqa", "squad", "qasper", "naturalquestions", "literaryqa", "triviaqa", "gutenqa"],
   "chunking": [
-    {"method": "fixed_token", "params": {"max_tokens": 1024, "overlap": 0}}
+    {"method": "fixed_token", "params": {"max_tokens": 256, "overlap": 0}}
   ],
   "chunk_augmentation": [
     {"method": "none"},
-    {"method": "title", "params": {"llm_model": "openweight-medium"}},
-    {"method": "summary", "params": {"llm_model": "openweight-medium"}},
-    {"method": "keywords", "params": {"llm_model": "openweight-medium"}},
-    {"method": "questions", "params": {"llm_model": "openweight-medium"}},
-    {"method": "chunk_summary", "params": {"llm_model": "openweight-medium"}},
-    {"method": "context", "params": {"llm_model": "openweight-medium"}}
+    {"method": "title", "params": {"llm_model": "openweight-small"}},
+    {"method": "summary", "params": {"llm_model": "openweight-small"}},
+    {"method": "keywords", "params": {"llm_model": "openweight-small"}},
+    {"method": "questions", "params": {"llm_model": "openweight-small"}},
+    {"method": "chunk_summary", "params": {"llm_model": "openweight-small"}},
+    {"method": "context", "params": {"llm_model": "openweight-small"}}
   ],
   "chunk_embedding": [
     {
@@ -18,5 +18,8 @@
       "tokenizer": "BAAI/bge-m3",
       "context_length": 8192
     }
-  ]
+  ],
+  "llm_rate_limits": {
+    "openweight-small": {"requests_per_minute": 100, "tokens_per_minute": 246000}
+  }
 }

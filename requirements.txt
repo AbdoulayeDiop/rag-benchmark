@@ -15,7 +15,10 @@ markdownify        # HTML -> Markdown renderings
 pysbd               # sentence segmentation with character offsets (en, pl)
 lingua-language-detector  # language="auto": which pysbd rules a document needs
 llama-index-core    # node parsers: sentence, markdown; offsets are native
-llama-index-embeddings-openai  # semantic chunking, any OpenAI-compatible endpoint
+llama-index-embeddings-openai-like  # semantic chunking, any OpenAI-compatible endpoint
+numpy               # sentence vectors of the semantic chunkers
+scipy               # clustered chunking's connectivity matrix; Wilcoxon test in the notebook
+scikit-learn        # clustered chunking (AgglomerativeClustering)
 
 # Chunk augmentation
 openai              # chat completions: LumberChunker, summary and contextual
@@ -26,6 +29,7 @@ llama-index-vector-stores-chroma  # ChromaVectorStore over that collection
 llama-index-retrievers-bm25       # BM25Retriever with disk persistence (bm25s, PyStemmer)
 tokenizers                        # an embedding model's own tokenizer, for exact truncation
 tiktoken                          # the stand-in tokenizer when none is named
+httpx                             # raw response of the endpoint's /rerank route (rerank.py)
 
 # Evaluation (evaluate_ragas.py)
 ragas                       # context precision and recall, judged by an LLM

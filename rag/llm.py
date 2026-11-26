@@ -24,12 +24,27 @@ Polish texts matched o200k_base exactly (measured 2026-10-27). Tokens are the co
 compare for the LLM methods: their time is mostly spent under the endpoint's
 128,000 input tokens a minute, and the minutes waited out after a refusal are
 counted apart, as `rate_limit_seconds`.
+
+The endpoint limits each model by requests a minute as well as by tokens:
+openweight-medium is allowed 100 requests and 246,000 tokens. Waiting a minute
+only after a refusal did not keep a run under them. `chunk_summary` on Qasper
+(5,497 chunks of 256 tokens, one short request each) was refused, waited, was
+refused again, and stopped at the fifth refusal of one call (2026-11-17): the
+OpenAI client retries a 429 twice by itself, so each refused attempt spent
+three requests of the next minute. `limit_rate` gives a model its limits, and
+a request hook on every client built here holds each chat request back until
+the last minute's requests to that model leave room for it. Because the hook
+sees each HTTP request, it paces the client's own retries too. The window is
+kept per model for the whole process, not per client: the endpoint counts a
+model's requests whichever client sent them, and a new run builds a new
+client. The time held back is counted as `pacing_seconds`.
 """
 
+import json
 import os
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from dotenv import load_dotenv
 from openai import DefaultHttpxClient, OpenAI, RateLimitError
 
@@ -109,8 +124,78 @@ def usage_since(before, thread=False):
 
 def wait_for_rate_limit(seconds=60):
     """Wait out a rate-limit refusal, and count the wait as `rate_limit_seconds`."""
+    print(f"Waiting {seconds}s for rate limits...")
     time.sleep(seconds)
     _count(rate_limit_seconds=float(seconds))
+
+
+# Each limited model's (requests a minute, tokens a minute), and the time and
+# input tokens of each chat request sent to it within the last window. The
+# window is a second longer than the endpoint's minute: a request is timed
+# when it leaves, and the endpoint counts it when it arrives.
+WINDOW_SECONDS = 61
+_limits = {}
+_sent = defaultdict(deque)
+_pace_lock = threading.Lock()
+_encoding = None
+
+
+def limit_rate(model, requests_per_minute=None, tokens_per_minute=None):
+    """Keep chat requests to `model`, from every client `get_client` builds, under these limits.
+
+    `requests_per_minute` and `tokens_per_minute` are the limits the endpoint
+    gives `model`; None leaves that one unlimited. Tokens are the prompt's,
+    counted in tiktoken's cl100k_base, which only estimates the endpoint's own
+    count: give a limit a little under the endpoint's if refusals still come.
+    A refusal is still waited out by `call_llm`.
+    """
+    _limits[model] = (requests_per_minute, tokens_per_minute)
+
+
+def _prompt_tokens(body):
+    """The tokens of a chat request's messages, in cl100k_base."""
+    global _encoding
+    if _encoding is None:
+        import tiktoken
+        _encoding = tiktoken.get_encoding("cl100k_base")
+    return sum(len(_encoding.encode(message["content"]))
+               for message in body.get("messages", [])
+               if isinstance(message.get("content"), str))
+
+
+def pace_request(request):
+    """Hold a chat request back until its model's limits leave room for it.
+
+    An httpx request hook, which `get_client` installs. Requests to a model
+    `limit_rate` was not given pass at once. One request over the token limit
+    on its own is sent once the window is empty, rather than never.
+    """
+    if not request.url.path.endswith("/chat/completions"):
+        return
+    body = json.loads(request.read() or b"{}")
+    limits = _limits.get(body.get("model"))
+    if limits is None:
+        return
+    requests_per_minute, tokens_per_minute = limits
+    tokens = _prompt_tokens(body) if tokens_per_minute else 0
+    waited = 0.0
+    with _pace_lock:
+        sent = _sent[body["model"]]
+        while True:
+            now = time.monotonic()
+            while sent and sent[0][0] <= now - WINDOW_SECONDS:
+                sent.popleft()
+            too_many = requests_per_minute and len(sent) >= requests_per_minute
+            too_long = tokens_per_minute and sent and \
+                sum(count for _, count in sent) + tokens > tokens_per_minute
+            if not (too_many or too_long):
+                break
+            wait = sent[0][0] + WINDOW_SECONDS - now
+            time.sleep(wait)
+            waited += wait
+        sent.append((time.monotonic(), tokens))
+    if waited:
+        _count(pacing_seconds=waited)
 
 
 def get_client(api_key=None, api_base=None, proxy=None, timeout=60.0, **kwargs):
@@ -118,9 +203,11 @@ def get_client(api_key=None, api_base=None, proxy=None, timeout=60.0, **kwargs):
 
     `api_key` and `api_base` default to OPENAI_API_KEY and OPENAI_API_BASE.
     `proxy` is an http(s) proxy URL, as in `chunking.semantic.openai_embedding`.
+    Its chat requests keep to the limits `limit_rate` set.
     """
     options = {"proxy": proxy, "timeout": timeout} if proxy else {}
-    http_client = DefaultHttpxClient(event_hooks={"response": [count_usage]}, **options)
+    http_client = DefaultHttpxClient(event_hooks={"request": [pace_request],
+                                                  "response": [count_usage]}, **options)
     return OpenAI(
         api_key=api_key or os.getenv("OPENAI_API_KEY", ""),
         base_url=api_base or os.getenv("OPENAI_API_BASE"),

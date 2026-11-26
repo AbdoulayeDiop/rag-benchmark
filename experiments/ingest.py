@@ -15,7 +15,8 @@ combination of a dataset and one alternative per stage is built:
                            "context_length": 8192}],
       "max_documents": 10,
       "language": "auto",
-      "workers": 4
+      "workers": 4,
+      "llm_rate_limits": {"...": {"requests_per_minute": 100, "tokens_per_minute": 246000}}
     }
 
     chunking            `method`, a chunking method; `params`, its parameters,
@@ -37,6 +38,10 @@ combination of a dataset and one alternative per stage is built:
                         dataset from the opening of its first documents
     workers             per-chunk LLM calls, and embedding requests, in flight
                         at once (4)
+    llm_rate_limits     the endpoint's limits for each LLM model named above:
+                        `requests_per_minute` and `tokens_per_minute`, which
+                        `llm.limit_rate` keeps the calls under. A model left
+                        out is called as fast as it answers.
 
 Two stages, two trees (see `common`):
 
@@ -100,7 +105,7 @@ from rag.chunking import (clustered, detect_language, fixed_char, fixed_token, h
                           verify)
 from rag.chunking.lumberchunker import lumberchunker
 from rag.ingestion import build_bm25, embed_nodes, open_vector_store, to_nodes
-from rag.llm import get_client, usage, usage_since
+from rag.llm import get_client, limit_rate, usage, usage_since
 
 from experiments.common import (CHUNKS, EMBEDDING_CACHE, INDEXES, RENDERINGS, append_jsonl, as_list, check_dataset,
                                 check_keys, has_rendering, is_none, load_chunks, load_config,
@@ -137,7 +142,7 @@ AUGMENTERS = {
 SUPPLIED = ("document", "doc_id", "language", "embed_model", "model", "client")
 
 CONFIG_KEYS = ("dataset", "chunking", "chunk_augmentation", "chunk_embedding", "max_documents",
-               "language", "workers")
+               "language", "workers", "llm_rate_limits")
 
 
 def chunking_options(entry, where):
@@ -476,6 +481,8 @@ def build_index(chunks_directory, embedding, workers=4):
 def main():
     arguments = parse_arguments(__doc__.splitlines()[0])
     config = load_config(arguments.config, CONFIG_KEYS)
+    for model, limits in config.get("llm_rate_limits", {}).items():
+        limit_rate(model, limits.get("requests_per_minute"), limits.get("tokens_per_minute"))
     languages = {}
 
     def run(entry):

@@ -1,9 +1,9 @@
 {
-  "index": "*/txt/fixed_token-max_tokens=1024-overlap=0/none/bge-m3",
+  "index": "*/txt/fixed_token-max_tokens=256-overlap=0/none/bge-m3",
   "retrieval": [
-    {"method": "dense", "params": {"top_k": 50}},
-    {"method": "sparse", "params": {"top_k": 50}},
-    {"method": "hybrid", "params": {"top_k": 50}}
+    {"method": "dense", "params": {"top_k": 100}},
+    {"method": "sparse", "params": {"top_k": 100}},
+    {"method": "hybrid", "params": {"top_k": 100}}
   ],
   "max_items": 300
 }

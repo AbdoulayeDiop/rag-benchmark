@@ -54,7 +54,7 @@ docstring:
   `workers`.
 - `evaluate`: `results` (retrieval or reranking runs), `max_items` (the first
   that many questions of the sample order, for the span metrics and the RAGAS
-  sample alike), `ragas` (`judge_model`, `k`, `max_items`, `metrics` (default `context_relevance`),
+  sample alike), `ragas` (`judge_model`, `k` or `budget` (tokens of context instead of chunks), `max_items`, `metrics` (default `context_relevance`),
   `requests_per_minute`, `workers`).
 
 A list inside `params` is a sweep. A small `max_documents` run is the quickest
@@ -96,7 +96,7 @@ query–document pair over 8,192 tokens.
 | `rag/ingestion.py` | `to_nodes`/`node_to_chunk` (node metadata is the whole chunk), `open_vector_store` (LlamaIndex `ChromaVectorStore`), `embed_nodes` (resumable by collection size), `build_bm25`/`load_bm25` (`load_bm25` restores the stemming `persist` drops) |
 | `rag/retrieval.py` | `dense`, `sparse`, `hybrid` (reciprocal rank fusion) over those stores; returns `(Chunk, score)` pairs |
 | `rag/rerank.py` | `rerank()` through the endpoint's `/rerank`, on the plain OpenAI client's `post`; cuts chunks to the pair limit |
-| `rag/evaluation.py` | Span metrics of one ranking (hit, MRR, nDCG, evidence recall, doc hit) |
+| `rag/evaluation.py` | Span metrics of one ranking (hit, MRR, nDCG, evidence recall, doc hit), and evidence recall at a token budget (`BUDGETS`) when the caller gives each ranked chunk's tokens |
 | `rag/judge.py` | RAGAS `ContextRelevance` (the default), `ContextPrecision` and `ContextRecall`, paced to the judge's requests per minute; verdicts of separate passes merged per question |
 | `experiments/common.py` | The layout on disk, JSON I/O, sweeps, target resolution (`resolve`), dataset reading (`read_documents`, `load_items`), the shared run loop |
 | `experiments/ingest.py` | Documents → chunks → augmented chunks (`experiments/chunks/`), then Chroma collection and BM25 index per embedding model (`experiments/indexes/`), resumable per document and per batch |
@@ -106,7 +106,7 @@ query–document pair over 8,192 tokens.
 | `experiments/indexes/<chunks path>/<embedding model>/` | `config.json` (names its chunks directory), `chroma/`, `bm25/`, `cost.json` (embedding). Gitignored |
 | `experiments/cache/embeddings/<model>.sqlite` | The semantic chunkers' sentence vectors, keyed by the text's sha256 (`openai_embedding(model, cache=...)`), so a sweep embeds each sentence once; each vector keeps the tokens and seconds it cost, which a hit adds to the run's cost. Gitignored |
 | `experiments/results/<index path>/<retrieval>/[<rerank>/]` | `config.json`, `ranking.jsonl` (`[doc_id, start, end, chunk index, score]` per chunk, and the question's cost; the checkpoint), `evaluation/`. Gitignored |
-| `experiments/results_analysis.ipynb` | Every `evaluation/summary.json` in one table; the chunking comparison on the baseline pipeline (no augmentation, bge-m3, dense, no reranking), each method at its best per dataset with the mean difference to `fixed_token`; parameter sensitivity, score against chunk length, RAGAS against the span metrics on the same questions, and total build cost against corpus size |
+| `experiments/results_analysis.ipynb` | Every `evaluation/summary.json` in one table; the chunking comparison on the baseline pipeline (no augmentation, bge-m3, dense, no reranking), each method at its best per dataset with the mean difference to `fixed_token`, at equal context (evidence recall at 1,024/2,048/4,096 tokens and context recall at 2,048, from the `dense-top_k=100` runs) and then at k = 5; parameter sensitivity, score against chunk length, RAGAS against the span metrics on the same questions, and total build cost against corpus size |
 | `experiments/configs/*.json` | Configuration files of the experiment scripts |
 | `experiments/*_eval*.json` | Whole comparison grids in the former runner's format (one key per stage); kept as the record of planned comparisons, run stage by stage until a runner reads them again |
 | `app.py` | Streamlit chunk visualizer |
@@ -203,5 +203,4 @@ Conventions:
 ## Known gaps
 
 - `rag/chunking/lumberchunker.py` is not exported from `rag/chunking/__init__.py`.
-- `requirements.txt` lists `llama-index-embeddings-openai`, but the code imports `llama_index.embeddings.openai_like` (package `llama-index-embeddings-openai-like`). `scikit-learn`, `scipy`, `numpy`, `httpx` and `tiktoken` are imported but not listed.
 - `app.py` and `lumberchunker.py` were written in a different style from the rest (type hints, no rationale docstrings).

@@ -86,7 +86,7 @@ def build_text_to_embed(original_text, metadata):
     """
     if metadata.get("summary"):
         return metadata["summary"]
-    text = _plain_text(original_text, metadata)
+    text = plain_text(original_text, metadata)
     pieces = [metadata.get("parent_document_title"),
               metadata.get("parent_document_summary"),
               metadata.get("context"),
@@ -102,7 +102,7 @@ AUGMENTATION_KEYS = ("parent_document_title", "parent_document_summary", "contex
                      "questions", "summary")
 
 
-def _plain_text(original_text, metadata):
+def plain_text(original_text, metadata):
     """The chunk's text without its tags, if it is HTML; see `build_text_to_embed`."""
     if metadata.get("markup") == "html":
         return BeautifulSoup(original_text, "html.parser").get_text(" ", strip=True) or original_text
@@ -127,7 +127,7 @@ def build_text_for_llm(original_text, metadata):
             value = "\n".join(value)
         if value:
             pieces.append(f"{key}:\n{value}")
-    pieces.append(f"original_text:\n{_plain_text(original_text, metadata)}")
+    pieces.append(f"original_text:\n{plain_text(original_text, metadata)}")
     return SEPARATOR.join(pieces)
 
 

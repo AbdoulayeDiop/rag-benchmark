@@ -48,9 +48,9 @@ def call_llm_for_each(prompts, model, client=None, max_output_tokens=512,
     """Send each of `prompts` and return the answers in the same order.
 
     For the methods that make one call per chunk. `workers` is how many calls
-    are in flight at once. Under a per-minute token limit -- 128,000 input
-    tokens on the endpoint used here -- more workers past it only reach the
-    limit sooner.
+    are in flight at once. Under the endpoint's per-minute limits, more workers
+    past them only reach the limits sooner; `llm.limit_rate` holds the calls
+    back so that they are not refused.
     """
     client = client or get_client()
     with ThreadPoolExecutor(max_workers=workers) as pool:
